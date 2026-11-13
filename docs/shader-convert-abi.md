@@ -64,6 +64,7 @@ void     illusion_shader_free(char *string);
 | `register_layout` | 否 | `spirv`（默认，四类资源各自从 0 计数）或 `host`（宿主根签名按一条资源一个寄存器的顺序编号：cbuffer 在前、texture 接着、sampler 复用所属 texture 的寄存器、storage 在最后） |
 | `bindings` | 否 | `name -> register` 覆盖表。名字对 cbuffer 是**结构体名**（`DynamicTransforms`，不带 `constants_` 前缀），对 texture 是变量名（`Sampler0`），split 出来的 sampler 沿用所属 texture 的名字；未列出的资源按布局顺序编号 |
 | `vertex_attributes` | 否 | 顶点输入的名字顺序，宿主按顶点格式元素顺序传（如 `["Position", "UV0", "Color"]`）。转换器据此编号 `LOC0..`，**覆盖 shader 里已写的 `layout(location = N)`** —— 原版 shader 的 location 是按其常量布局声明的，与宿主的格式元素顺序无关 |
+| `fragment_inputs` | 否 | 顶点输出名字到 location 的映射，如 `{"vertexColor": 0, "texCoord": 2}`。片元输入按名字链接，保留缺项与 location 空洞；非空映射中缺少片元输入时报接口错误，再用 `vertex_outputs` 补齐签名 |
 | `vertex_outputs` | 否 | 顶点阶段把交给片段阶段的接口，元素是 `{"location": 0, "hlsl_type": "float2", "interpolation": null}`。给出时转换器按 `location` 顺序补齐片段入口缺少的输入（补成未被使用的 `dxr_pad<location>`，用 `discard` 守卫让它留在签名里），因为 D3D12 按 (semantic, index) 的寄存器与分量掩码做链接，不看名字；宿主传 `stage_io.outputs` 即可 |
 | `flip_y` | 否 | 默认 `false`。为 `true` 时在每条 `gl_Position` 整值赋值后插入 `gl_Position.y = -gl_Position.y;`。宿主 `flipY` 管线必须传它，并**不要**再对返回的 HLSL 打 Y 翻转补丁（会翻两次） |
 | `flip_texcoord` | 否 | 片元输入的名字（如 `texCoord`）。给出时在 `main` 开头插入 `vecN <name>Flipped = vecN(<name>.x, 1.0 - <name>.y, …);` 并把 `main` 体内对该输入的读取改成 `Flipped` 副本。宿主 `lightmap` 管线传 `texCoord`，传了之后**不要**再插 `texCoord.y = 1.0 - texCoord.y;` 补丁 |

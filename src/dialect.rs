@@ -1125,6 +1125,9 @@ fn add_block_bindings(tokens: &mut Vec<Token>, info: &mut DialectInfo) {
 
         match layout_parens {
             Some((open, close)) => {
+                if (open + 1..close).any(|index| lexer::is_ident(&tokens[index], "push_constant")) {
+                    continue;
+                }
                 let has_binding =
                     (open + 1..close).any(|index| lexer::is_ident(&tokens[index], "binding"));
                 if !has_binding {

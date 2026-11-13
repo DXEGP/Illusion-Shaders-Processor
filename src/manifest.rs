@@ -21,6 +21,9 @@ pub struct Manifest {
     pub shader: ShaderInfo,
     pub resources: Resources,
     pub stage_io: StageIo,
+    /// The optional GLSL push-constant block lowered by naga as an HLSL cbuffer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push_constants: Option<PushConstantBinding>,
     /// Render target slots and the colortex they map to, when the shader writes `gl_FragData`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mrt: Option<MrtInfo>,
@@ -95,6 +98,15 @@ pub struct BufferMember {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct PushConstantBinding {
+    pub register: u32,
+    pub space: u32,
+    pub byte_size: u32,
+    pub dword_count: u32,
+    pub members: Vec<BufferMember>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct StorageImageBinding {
     pub name: String,
     /// `RWTexture…<…>` spelling naga emitted, informational for the host.
@@ -138,6 +150,8 @@ pub struct ManifestOptions {
     pub entry: String,
     pub hlsl_file: String,
     pub shader_model: String,
+    pub push_constant_register: u32,
+    pub push_constant_space: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +196,11 @@ pub fn build(
             storage_images: Vec::new(),
         },
         stage_io: collect_stage_io(module, entry),
+        push_constants: find_push_constants(
+            module,
+            options.push_constant_register,
+            options.push_constant_space,
+        ),
         mrt: dialect.mrt_targets.as_ref().map(|targets| MrtInfo {
             targets: targets.clone(),
         }),
@@ -292,6 +311,24 @@ pub fn build(
     manifest
 }
 
+fn find_push_constants(module: &Module, register: u32, space: u8) -> Option<PushConstantBinding> {
+    let (_, variable) = module
+        .global_variables
+        .iter()
+        .find(|(_, variable)| variable.space == naga::AddressSpace::Immediate)?;
+    let (byte_size, members) = constant_buffer_layout(module, variable.ty);
+    if byte_size == 0 || byte_size % 4 != 0 {
+        return None;
+    }
+    Some(PushConstantBinding {
+        register,
+        space: u32::from(space),
+        byte_size,
+        dword_count: byte_size / 4,
+        members,
+    })
+}
+
 fn collect_stage_io(module: &Module, entry: &EntryPoint) -> StageIo {
     let mut io = StageIo::default();
 
@@ -384,6 +421,13 @@ fn push_output(
 struct HlslField {
     size: u32,
     align: u32,
+}
+
+pub(crate) fn constant_buffer_layout_for_validation(
+    module: &Module,
+    ty: Handle<Type>,
+) -> (u32, Vec<BufferMember>) {
+    constant_buffer_layout(module, ty)
 }
 
 fn constant_buffer_layout(module: &Module, ty: Handle<Type>) -> (u32, Vec<BufferMember>) {

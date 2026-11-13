@@ -14,7 +14,7 @@ cd D:\Projects\MinecraftMod\DXRMC\Illusion-shaders-extension
 $env:RUST_MIN_STACK = '33554432'
 
 cargo build --release                     # -> target\release\illusion_shader.dll
-cargo test --workspace                    # 109 条测试：单测 + 快照/确定性/诊断/残缺输入/命令行
+cargo test --workspace                    # 110 条测试：单测 + 快照/确定性/诊断/残缺输入/命令行
 
 # 原版语料：转换 + 离线校验（verify 需要 DXC）
 $shaders = '..\_research\mc263-src\assets\minecraft\shaders'

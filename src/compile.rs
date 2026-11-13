@@ -28,9 +28,12 @@ pub struct CompileOptions {
     /// Explicit `name -> register` overrides, keyed by constant-buffer struct name and texture
     /// name; a split sampler takes its texture's entry.
     pub bindings: BTreeMap<String, u32>,
+    pub push_constant_register: u32,
+    pub push_constant_space: u8,
     /// Vertex attribute names in the order the host's input layout lists them; empty for other
     /// stages.
     pub vertex_attributes: Vec<String>,
+    pub fragment_inputs: BTreeMap<String, u32>,
     /// Appends `gl_Position.y = -gl_Position.y;` after each clip-space write, matching the D3D
     /// convention the host renders with.
     pub flip_y: bool,
@@ -85,7 +88,10 @@ impl Default for CompileOptions {
             storage_register_base: 32,
             register_layout: RegisterLayout::SpirvBases,
             bindings: BTreeMap::new(),
+            push_constant_register: 0,
+            push_constant_space: 1,
             vertex_attributes: Vec::new(),
+            fragment_inputs: BTreeMap::new(),
             flip_y: false,
             flip_texcoord: None,
             uniform_block: None,
@@ -291,6 +297,23 @@ pub fn compile_with_source(
     }
 
     let padded_inputs = if stage == ShaderStage::Fragment {
+        if !options.fragment_inputs.is_empty() {
+            let entry = module
+                .entry_points
+                .iter_mut()
+                .find(|entry| entry.name == options.entry_point && entry.stage == stage)
+                .ok_or_else(|| Error::MissingEntryPoint(options.entry_point.clone()))?;
+            for argument in &mut entry.function.arguments {
+                if let Some(naga::Binding::Location { location, .. }) = &mut argument.binding {
+                    let name = argument.name.as_deref().unwrap_or_default();
+                    *location = *options.fragment_inputs.get(name).ok_or_else(|| {
+                        Error::StageInterface(format!(
+                            "fragment input `{name}` has no vertex output"
+                        ))
+                    })?;
+                }
+            }
+        }
         stage_io::pad_fragment_inputs(&mut module, &options.entry_point, &options.vertex_outputs)
             .map_err(Error::StageInterface)?
     } else {
@@ -304,10 +327,17 @@ pub fn compile_with_source(
 
     let (binding_map, resources) = assign_bindings(&module, options, &dialect_info);
 
+    validate_push_constant_layout(&module, &resources, options).map_err(Error::Validation)?;
+
     let hlsl_options = hlsl::Options {
         shader_model: options.shader_model,
         binding_map,
         static_samplers: true,
+        immediates_target: Some(BindTarget {
+            register: options.push_constant_register,
+            space: options.push_constant_space,
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let pipeline_options = hlsl::PipelineOptions {
@@ -345,6 +375,8 @@ pub fn compile_with_source(
             entry: options.entry_point.clone(),
             hlsl_file: format!("{shader_name}.hlsl"),
             shader_model: options.shader_model.to_str().to_owned(),
+            push_constant_register: options.push_constant_register,
+            push_constant_space: options.push_constant_space,
         },
         warnings.clone(),
     );
@@ -356,6 +388,48 @@ pub fn compile_with_source(
         included: preprocessed.included,
         warnings,
     })
+}
+
+fn validate_push_constant_layout(
+    module: &naga::Module,
+    resources: &[ResourceRegister],
+    options: &CompileOptions,
+) -> Result<(), String> {
+    let immediates: Vec<_> = module
+        .global_variables
+        .iter()
+        .filter(|(_, variable)| variable.space == AddressSpace::Immediate)
+        .collect();
+    if immediates.len() > 1 {
+        return Err(
+            "shader declares multiple push-constant blocks; exactly one is supported".to_owned(),
+        );
+    }
+    let Some((_, variable)) = immediates.first() else {
+        return Ok(());
+    };
+    if resources.iter().any(|resource| {
+        resource.register == options.push_constant_register
+            && resource.space == u32::from(options.push_constant_space)
+    }) {
+        return Err(format!(
+            "push-constant target b{} space{} collides with a declared resource",
+            options.push_constant_register, options.push_constant_space
+        ));
+    }
+    let (byte_size, _) = manifest::constant_buffer_layout_for_validation(module, variable.ty);
+    if byte_size == 0 || byte_size % 4 != 0 {
+        return Err(format!(
+            "push-constant block size {byte_size} is not a non-zero multiple of four"
+        ));
+    }
+    let dwords = byte_size / 4;
+    if dwords > 32 {
+        return Err(format!(
+            "push-constant block uses {dwords} DWORDs; the graphics contract allows at most 32"
+        ));
+    }
+    Ok(())
 }
 
 /// Adds the stage macro that shader packs branch on (`VERTEX_SHADER` / `FRAGMENT_SHADER`).
@@ -658,6 +732,60 @@ pub fn write_outputs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_constants_emit_reserved_target_and_layout() {
+        let source = "#version 450\nlayout(push_constant) uniform Push { vec4 tint; } pc; layout(location=0) out vec4 color; void main(){color=pc.tint;}";
+        let compiled = compile_with_source(
+            Path::new("push.fsh"),
+            Some(source),
+            ShaderStage::Fragment,
+            &CompileOptions::default(),
+        )
+        .expect("push constant compilation");
+        let layout = compiled
+            .manifest
+            .push_constants
+            .expect("push constant metadata");
+        assert_eq!(
+            (
+                layout.register,
+                layout.space,
+                layout.byte_size,
+                layout.dword_count
+            ),
+            (0, 1, 16, 4)
+        );
+        assert_eq!(layout.members[0].offset, 0);
+        assert_eq!(layout.members[0].size, 16);
+        assert!(compiled.hlsl.contains("register(b0, space1)"));
+    }
+
+    #[test]
+    fn push_constants_reject_over_budget_and_collisions() {
+        let oversized = "#version 450\nlayout(push_constant) uniform Push { vec4 tint0; vec4 tint1; vec4 tint2; vec4 tint3; vec4 tint4; vec4 tint5; vec4 tint6; vec4 tint7; vec4 tint8; } pc; layout(location=0) out vec4 color; void main(){color=pc.tint8;}";
+        let failure = compile_with_source(
+            Path::new("push.fsh"),
+            Some(oversized),
+            ShaderStage::Fragment,
+            &CompileOptions::default(),
+        )
+        .expect_err("oversized block");
+        assert!(failure.to_string().contains("at most 32"), "{failure}");
+        let collision = "#version 450\nlayout(push_constant) uniform Push { vec4 tint; } pc; layout(std140,binding=0) uniform Globals { vec4 base; }; layout(location=0) out vec4 color; void main(){color=pc.tint+base;}";
+        let options = CompileOptions {
+            space: 1,
+            ..Default::default()
+        };
+        let failure = compile_with_source(
+            Path::new("push.fsh"),
+            Some(collision),
+            ShaderStage::Fragment,
+            &options,
+        )
+        .expect_err("reserved binding collision");
+        assert!(failure.to_string().contains("collides"));
+    }
 
     const SOURCE: &str = "#version 330
 layout(std140) uniform Globals { vec4 Color; };

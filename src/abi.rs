@@ -56,10 +56,18 @@ struct ConvertRequest {
     /// overrides the sequential `host` numbering with these numbers.
     #[serde(default)]
     bindings: BTreeMap<String, u32>,
+    /// Register target for GLSL `layout(push_constant)` blocks. The host reserves
+    /// a separate register space so ordinary resources cannot collide with it.
+    #[serde(default = "default_push_constant_register")]
+    push_constant_register: u32,
+    #[serde(default = "default_push_constant_space")]
+    push_constant_space: u8,
     /// Vertex attribute names in input-layout order, so the emitted `LOC<n>` semantics line up
     /// with the vertex format elements.
     #[serde(default)]
     vertex_attributes: Vec<String>,
+    #[serde(default)]
+    fragment_inputs: BTreeMap<String, u32>,
     /// Flipped D3D clip space: the converter appends `gl_Position.y = -gl_Position.y;` after every
     /// clip-space write instead of the host patching the HLSL text.
     #[serde(default)]
@@ -80,6 +88,14 @@ struct ConvertRequest {
 
 fn default_entry() -> String {
     "main".to_owned()
+}
+
+fn default_push_constant_register() -> u32 {
+    0
+}
+
+fn default_push_constant_space() -> u8 {
+    1
 }
 
 /// Returns the ABI version the loaded library implements.
@@ -195,7 +211,10 @@ fn convert(request: &ConvertRequest) -> Result<CompiledShader, CompileError> {
         space: request.space.unwrap_or(0),
         register_layout,
         bindings: request.bindings.clone(),
+        push_constant_register: request.push_constant_register,
+        push_constant_space: request.push_constant_space,
         vertex_attributes: request.vertex_attributes.clone(),
+        fragment_inputs: request.fragment_inputs.clone(),
         flip_y: request.flip_y,
         flip_texcoord: request.flip_texcoord.clone(),
         uniform_block: request.uniform_block.clone(),
@@ -406,5 +425,29 @@ void main() {
                 .is_some_and(|text| text.contains("padded 1 fragment input"))),
             "{warnings:?}"
         );
+    }
+
+    #[test]
+    fn links_reordered_fragment_inputs_with_a_missing_vertex_output() {
+        let request = json!({
+            "path": "core/link.fsh",
+            "source": "#version 450\nin vec2 uv;\nin vec4 tint;\nout vec4 color;\nvoid main() { color = tint * vec4(uv, 0.0, 1.0); }\n",
+            "stage": "fragment",
+            "fragment_inputs": { "unused": 0, "tint": 1, "uv": 3 },
+            "vertex_outputs": [
+                { "location": 0, "hlsl_type": "float", "interpolation": "Perspective" },
+                { "location": 1, "hlsl_type": "float4", "interpolation": "Perspective" },
+                { "location": 3, "hlsl_type": "float2", "interpolation": "Perspective" }
+            ]
+        });
+        let (code, response) = call_abi(&request.to_string());
+        assert_eq!(code, 0, "{response}");
+        let inputs = response["manifest"]["stage_io"]["inputs"]
+            .as_array()
+            .unwrap();
+        for (name, location) in [("tint", 1), ("uv", 3), ("dxr_pad0", 0)] {
+            let input = inputs.iter().find(|input| input["name"] == name).unwrap();
+            assert_eq!(input["location"], location, "{response}");
+        }
     }
 }
