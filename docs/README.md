@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | [glsl_hlsl_conversion_contract.md](glsl_hlsl_conversion_contract.md) | 宿主/工具开发者 | **输入输出契约**：请求字段、18 条方言改写、HLSL 与 manifest 的约定、宿主接回时必须遵守的 6 条规则 |
 | [shader-convert-abi.md](shader-convert-abi.md) | 宿主（JVM/FFM） | C ABI：三个导出函数、JSON schema、错误 kind、内存所有权、DLL 发布方式 |
+| [并发转换方案](concurrent-conversion.md) | 处理器与宿主维护者 | DLL 可重入、任务合并、限流、重载撤销与并发验证 |
 | [verification.md](verification.md) | 维护者/CI | `verify` 的三层校验（DXC 编译、资源与入口签名、cbuffer 布局）与快照回归 |
 | [vanilla_glsl_hlsl_plan.md](vanilla_glsl_hlsl_plan.md) | 维护者 | 当前实现版方案：流水线、组件、里程碑（M1–M4）与下一步 |
 | [rt_light_contract.md](rt_light_contract.md) | 渲染侧 | 光线追踪光照契约（与本转换器无依赖，同仓存放） |
